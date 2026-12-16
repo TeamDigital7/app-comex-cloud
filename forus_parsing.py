@@ -654,7 +654,10 @@ def mes_de_fecha(fecha_iso):
     return NOMBRES_MES[mes - 1] if 1 <= mes <= 12 else None
 
 
-MES_ANIO_RE = re.compile(r"\b(" + "|".join(NOMBRES_MES + ["SEPTIEMBRE"]) + r")\s+(\d{4})\b")
+# "NOVIEMBRE 2026", "NOVIEMBRE/2026", "NOVIEMBRE-2026", "NOVIEMBRE DEL 2026".
+MES_ANIO_RE = re.compile(
+    r"\b(" + "|".join(NOMBRES_MES + ["SEPTIEMBRE"]) + r")\s*(?:[/\-]|\s+DEL?\s+)?\s*(\d{4})\b"
+)
 
 
 def buscar_mes_escrito(texto):

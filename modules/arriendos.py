@@ -125,8 +125,8 @@ CAMPOS_OBLIGATORIOS = ["# Factura", "Fecha", "RAZON SOCIAL"]
 # "N 238/240/242/244". La familia de letras va primero para no confundir un
 # codigo de local con un importe.
 LOCAL_CODIGO_RE = re.compile(
-    r"((?:LCS|LCN|LC|LN|LF|NCL|LZE|SA|[NSLP])\s?-?\s?"
-    r"\d{1,5}[A-Z]?(?:\s*[/,-]\s*(?:LC|L)?\s?\d{1,5}[A-Z]?)*)"
+    r"\b((?:LCS|LCN|LC|LN|LF|NCL|LZE|SA|[NSLP])\s?-?\s?"
+    r"\d{1,5}[A-Z]?(?:\s*[/,-]\s*(?:LC|L)?\s?\d{1,5}[A-Z]?)*)\b"
 )
 
 ETIQUETAS_LOCAL = [
@@ -180,6 +180,11 @@ def extraer_local(texto):
     for linea in split_lines(texto):
         if "LOCAL" not in normalize(linea):
             continue
+        # "RENTA MINIMA MENSUAL NOVIEMBRE/2026 LOCAL LC 105" (American Group).
+        for despues in re.finditer(r"\bLOCAL\s*[:.\-]?\s*", normalize(linea)):
+            codigo = LOCAL_CODIGO_RE.match(normalize(linea)[despues.end():])
+            if codigo:
+                return collapse_spaces(codigo.group(1))
         match = re.search(r"(?i)\bLOCAL\s*[:.\-]?\s*([A-Z0-9][\w/,\-]{0,18})", linea)
         if match:
             candidato = collapse_spaces(match.group(1))
@@ -273,38 +278,38 @@ def clave_duplicado(fila):
 
 
 def descartar_duplicados(filas):
-    """Quita las lineas repetidas y marca las que se contradicen.
+    """Quita solo una lectura doble del detalle completo y marca lo dudoso.
 
-    Una factura si puede tener varios conceptos distintos, y hasta el mismo
-    concepto por periodos distintos. Lo que no puede es traer dos veces el
-    mismo concepto, el mismo periodo y el mismo importe: eso es que se leyo dos
-    veces la misma linea.
+    Una factura SI puede traer dos lineas identicas: Minka, El Quinde y Mall
+    Aventura cobran la renta minima "doble" con el mismo texto, el mismo
+    periodo y el mismo importe, y las dos lineas valen. Por eso no se borra
+    ninguna linea suelta. Lo unico que se descarta es el bloque entero repetido
+    (la misma pagina leida dos veces): la segunda mitad identica a la primera.
     """
-    vistas = {}
-    resultado = []
-
-    for fila in filas:
-        clave = clave_duplicado(fila)
+    def firma(fila):
         importe = fila.get("SOLES") if fila.get("SOLES") is not None else fila.get("DOLARES")
-        previa = vistas.get(clave)
+        return clave_duplicado(fila) + (round(importe, 2) if importe is not None else None,)
 
-        if previa is None:
-            vistas[clave] = (fila, importe)
-            resultado.append(fila)
-            continue
+    resultado = list(filas)
+    mitad = len(resultado) // 2
+    if (mitad and len(resultado) % 2 == 0 and len(resultado) > 2
+            and [firma(f) for f in resultado[:mitad]] == [firma(f) for f in resultado[mitad:]]):
+        resultado = resultado[:mitad]
 
-        fila_previa, importe_previo = previa
-        if importe is not None and importe_previo is not None and abs(importe - importe_previo) < 0.01:
-            continue  # linea repetida: se descarta sin ruido
-
-        # Mismo concepto y periodo pero importe distinto: puede ser legitimo,
-        # asi que se conserva y se marca para que alguien lo mire.
-        aviso = "Mismo concepto y periodo con importe distinto: revisar"
-        for objetivo in (fila, fila_previa):
-            objetivo["Observaciones"] = "; ".join(
-                x for x in [objetivo.get("Observaciones"), aviso] if x
+    # Mismo concepto y periodo con importe distinto: puede ser legitimo (dos
+    # comisiones de administracion), asi que se conserva y se avisa.
+    importes_por_clave = {}
+    for fila in resultado:
+        importe = fila.get("SOLES") if fila.get("SOLES") is not None else fila.get("DOLARES")
+        importes_por_clave.setdefault(clave_duplicado(fila), set()).add(
+            round(importe, 2) if importe is not None else None
+        )
+    aviso = "Mismo concepto y periodo con importe distinto: revisar"
+    for fila in resultado:
+        if len(importes_por_clave[clave_duplicado(fila)]) > 1:
+            fila["Observaciones"] = "; ".join(
+                x for x in [fila.get("Observaciones"), aviso] if x
             )
-        resultado.append(fila)
 
     return resultado
 
@@ -335,6 +340,22 @@ def elegir_columna_valor(filas, base_imponible):
             return -posicion, True
 
     return -1, False
+
+
+def valor_sin_igv_de_fila(numeros, tasa=0.18):
+    """Valor sin IGV de una fila cuando la suma no permite elegir columna.
+
+    Si en la fila hay un importe X y otro igual a X + IGV, el bueno es X. Asi
+    se evita bajar el precio con IGV cuando falta leer algun concepto. Si no
+    aparece esa pareja, se queda el ultimo importe, como antes.
+    """
+    for candidato in numeros:
+        if not candidato:
+            continue
+        con_igv = round(candidato * (1 + tasa), 2)
+        if any(abs(otro - con_igv) <= 0.02 for otro in numeros):
+            return candidato
+    return numeros[-1] if numeros else None
 
 
 def extraer_cabecera(texto, pagina_inicial):
@@ -374,9 +395,10 @@ def extraer_cabecera(texto, pagina_inicial):
         "Pagina Inicial": pagina_inicial,
         "# Factura": numerar_documento(texto),
         "Tipo Documento": tipo,
+        # American Group pone los rotulos en una fila y las fechas debajo.
         "Fecha": find_date(texto, [
             "FECHA DE EMISION", "FECHA EMISION", "F. EMISION", "FECHA",
-        ]),
+        ], linea_siguiente=True),
         "Fecha Vencimiento": find_date(texto, [
             "FECHA DE VENCIMIENTO", "FECHA VENCIMIENTO", "FECHA VENC",
         ]),
@@ -415,10 +437,15 @@ def construir_filas_control(cabecera, filas_detalle, nombre_archivo, mes_documen
     posicion, cuadro = elegir_columna_valor(filas_detalle, base)
     moneda = cabecera.get("Moneda")
     igv_total = cabecera.get("IGV") or 0
-    suma_base = sum(
-        fila["numeros"][posicion] for fila in filas_detalle
-        if len(fila["numeros"]) >= abs(posicion)
-    )
+
+    def valor_de(numeros):
+        if not cuadro:
+            return valor_sin_igv_de_fila(numeros)
+        return numeros[posicion] if len(numeros) >= abs(posicion) else numeros[-1]
+
+    suma_base = sum(valor_de(fila["numeros"]) or 0 for fila in filas_detalle)
+    if not cuadro and base is not None and abs(suma_base - base) <= 0.10:
+        cuadro = True
 
     # La columna Tienda lleva el local cuando la factura lo trae y, si no, el
     # numero de contrato: es lo que identifica el punto en cada proveedor.
@@ -430,8 +457,7 @@ def construir_filas_control(cabecera, filas_detalle, nombre_archivo, mes_documen
 
     control = []
     for fila in filas_detalle:
-        numeros = fila["numeros"]
-        valor = numeros[posicion] if len(numeros) >= abs(posicion) else numeros[-1]
+        valor = valor_de(fila["numeros"])
 
         mes, periodo_desde, aviso_mes = mes_del_concepto(
             fila, mes_documento or "", cabecera
