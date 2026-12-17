@@ -277,7 +277,7 @@ def clave_duplicado(fila):
     )
 
 
-def descartar_duplicados(filas):
+def descartar_duplicados(filas, varias_paginas=False):
     """Quita solo una lectura doble del detalle completo y marca lo dudoso.
 
     Una factura SI puede traer dos lineas identicas: Minka, El Quinde y Mall
@@ -292,7 +292,9 @@ def descartar_duplicados(filas):
 
     resultado = list(filas)
     mitad = len(resultado) // 2
-    if (mitad and len(resultado) % 2 == 0 and len(resultado) > 2
+    # Solo puede pasar cuando el documento junto varias paginas: en una sola
+    # pagina, A-B-A-B puede ser legitimo (dos locales con los mismos importes).
+    if (varias_paginas and mitad and len(resultado) % 2 == 0 and len(resultado) > 2
             and [firma(f) for f in resultado[:mitad]] == [firma(f) for f in resultado[mitad:]]):
         resultado = resultado[:mitad]
 
@@ -431,7 +433,8 @@ def extraer_cabecera(texto, pagina_inicial):
     return fila
 
 
-def construir_filas_control(cabecera, filas_detalle, nombre_archivo, mes_documento=None):
+def construir_filas_control(cabecera, filas_detalle, nombre_archivo, mes_documento=None,
+                            varias_paginas=False):
     """Convierte cada concepto en una fila del control."""
     base = cabecera.get("_base")
     posicion, cuadro = elegir_columna_valor(filas_detalle, base)
@@ -506,7 +509,7 @@ def construir_filas_control(cabecera, filas_detalle, nombre_archivo, mes_documen
             "Observaciones": "; ".join(notas) if notas else None,
         })
 
-    return descartar_duplicados(control), suma_base, cuadro
+    return descartar_duplicados(control, varias_paginas), suma_base, cuadro
 
 
 def leer_paginas(uploaded_file):
@@ -567,6 +570,7 @@ def process_pdf(uploaded_file):
             filas_detalle,
             uploaded_file.name,
             mes_documento=texto,
+            varias_paginas=len(documento["paginas"]) > 1,
         )
         filas_control.extend(control)
 

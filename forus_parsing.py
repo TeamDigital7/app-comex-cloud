@@ -220,7 +220,8 @@ def iter_label_values(text, labels, max_chars=90, requiere_separador=False):
                 yield valor
 
 
-PORCENTAJE_RE = re.compile(r"\(?\s*\d+(?:[.,]\d+)?\s*%\s*\)?")
+# "18%", "(18%)" y tambien "%18.00", como lo escribe American Group.
+PORCENTAJE_RE = re.compile(r"\(?\s*(?:\d+(?:[.,]\d+)?\s*%|%\s*\d+(?:[.,]\d+)?)\s*\)?")
 
 
 def find_money(text, labels):
@@ -472,14 +473,53 @@ def detect_currency_document(text):
         if plano.startswith(("SOL", "PEN", "NUEVO SOL")):
             return "PEN"
 
-    for linea in split_lines(text):
+    # Cabecera en tabla: "Moneda Fecha Venc. Hecho Por" y debajo "SOL 2026-12-14"
+    # (Minka, El Quinde). Se toma la palabra que cae bajo el rotulo.
+    lineas = split_lines(text)
+    for indice, linea in enumerate(lineas[:-1]):
+        plano = normalize(linea)
+        posicion = plano.find("MONEDA")
+        if posicion < 0:
+            continue
+        for token in re.finditer(r"\S+", normalize(lineas[indice + 1])):
+            if abs(token.start() - posicion) > 25 and token.start() > 0:
+                continue
+            moneda = _moneda_de_palabra(token.group(0))
+            if moneda:
+                return moneda
+
+    # El importe en letras cierra con la moneda: "... CON 61/100 SOLES".
+    for linea in lineas:
+        if not re.search(r"\bSON\s*[:.]?\s", normalize(linea)):
+            continue
+        letras = re.search(r"\d{2}\s*/\s*100\s+([A-Z$/.]+(?:\s+[A-Z]+)?)", normalize(linea))
+        if letras:
+            moneda = _moneda_de_palabra(letras.group(1).split()[0])
+            if moneda:
+                return moneda
+
+    for linea in lineas:
         if len(linea) <= 20:
             if re.fullmatch(r"(?i)\s*PEN\s*", linea):
                 return "PEN"
             if re.fullmatch(r"(?i)\s*USD\s*", linea):
                 return "USD"
 
+    # Los importes con S/ delante son de un documento en soles, aunque el pie
+    # nombre tambien la cuenta en dolares.
+    if re.search(r"S/\.?\s*-?\d", text) and not re.search(r"US\s*\$\s*-?\d", text):
+        return "PEN"
+
     return detect_currency(text)
+
+
+def _moneda_de_palabra(palabra):
+    plano = normalize(palabra or "").strip(".:,")
+    if plano in ("SOL", "SOLES", "PEN", "S/", "S/.", "NUEVOS", "NUEVO"):
+        return "PEN"
+    if plano in ("USD", "US$", "DOLAR", "DOLARES", "DOLARES AMERICANOS"):
+        return "USD"
+    return None
 
 
 # Sufijos de razon social peruana, tolerando puntos y espacios sueltos. No se
