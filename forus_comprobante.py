@@ -217,9 +217,17 @@ UNIDADES = {
 CONECTORES_SUELTOS = {"DEL", "AL", "DE", "A", "-", "AL.", "Y"}
 
 # Una linea de concepto acaba en dos a cinco importes separados por espacios.
+# Cada importe tiene que llevar al menos un digito: un punto suelto al final de
+# la glosa ("VTAS: 328609.16 .") no es una columna.
+_NUM = r"-?[\d.,]*\d[\d.,]*"
 LINEA_DETALLE_RE = re.compile(
-    r"^(?P<cuerpo>.*?[A-Za-z].*?)\s+(?P<numeros>(?:-?[\d.,]+\s+){1,4}-?[\d.,]+)$"
+    rf"^(?P<cuerpo>.*?[A-Za-z].*?)\s+(?P<numeros>(?:{_NUM}\s+){{1,5}}{_NUM})$"
 )
+
+# Glosas que acompanan al concepto y terminan en un dato con etiqueta, como
+# "NOVIEMBRE 2026 - RENTA VARIABLE - %RV: 8.50 - VTAS: 328609.16": las ventas
+# declaradas no son un importe facturado.
+GLOSA_CON_ETIQUETA_RE = re.compile(r"[:=]\s*$")
 
 
 def zona_detalle(texto):
@@ -313,10 +321,14 @@ def extraer_lineas_detalle(texto):
             continue
 
         cuerpo = match.group("cuerpo")
+        if GLOSA_CON_ETIQUETA_RE.search(cuerpo):
+            continue
         desde, hasta, periodo_texto = extraer_periodo(cuerpo)
         concepto, codigo, cantidad, unidad = limpiar_concepto(cuerpo, periodo_texto)
 
-        if not concepto or len(re.findall(r"[A-Za-z]", concepto)) < 4:
+        # Se cuenta sobre el texto sin tildes: "Frio" con tilde tiene solo tres
+        # letras A-Z y se perdia el concepto entero.
+        if not concepto or len(re.findall(r"[A-Z]", normalize(concepto))) < 4:
             continue
 
         filas.append({
